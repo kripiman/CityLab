@@ -42,7 +42,7 @@ mkdir -p "$LOG_DIR"
 
 check_dep() {
     local path_cmd
-    path_cmd=$(command -v "$1" 2>/dev/null)
+    path_cmd=$(command -v "$1" 2>/dev/null || true)
     if [ -z "$path_cmd" ]; then
         echo "[ERROR] Dependencia faltante: $1"
         exit 1
