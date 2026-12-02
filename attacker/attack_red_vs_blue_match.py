@@ -38,8 +38,9 @@ class RedVsBlueMatch:
 
     def run_adjudicated_match(self, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         LOGGER.info("Iniciando ciberejercicio Red vs Blue con motor de arbitraje...")
+        alerts = self.engine.fetch_siem_alerts() if events is None else None
         raw_events = events if events is not None else self.engine.fetch_siem_events()
-        scorecard = self.engine.generate_scorecard(scenario_id='27', events=raw_events)
+        scorecard = self.engine.generate_scorecard(scenario_id='27', events=raw_events, alerts=alerts)
         metrics = scorecard['soc_metrics']
 
         if scorecard['total_events_analyzed'] == 0:

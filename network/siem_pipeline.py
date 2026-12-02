@@ -29,6 +29,11 @@ from urllib.parse import urlparse
 LOGGER = logging.getLogger('siem_pipeline')
 
 
+def _iso_ms(now: Optional[float] = None) -> str:
+    ts = time.time() if now is None else now
+    return f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(ts))}.{int(ts % 1 * 1000):03d}Z"
+
+
 def forward_event_to_central_siem(event_dict: Dict[str, Any], siem_url: Optional[str] = None) -> None:
     """Reenvía asíncronamente un evento normalizado ECS hacia el daemon SIEM central."""
     url = (siem_url or os.getenv('SIEM_HTTP_URL', '')).strip()
@@ -96,7 +101,7 @@ class SiemCorrelationEngine:
         metadata: Optional[Dict[str, Any]] = None
     ) -> EcsEvent:
         event = EcsEvent(
-            timestamp=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            timestamp=_iso_ms(),
             event_category=event_category,
             event_type=event_type,
             severity=severity.upper(),
@@ -140,7 +145,7 @@ class SiemCorrelationEngine:
                 'severity': 'CRITICAL',
                 'attacker_ip': event.source_ip,
                 'evidence': [asdict(e) for e in honeypot_events + modbus_dpi_alerts],
-                'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                'timestamp': _iso_ms()
             }
             if not any(a['name'] == alert['name'] and a['attacker_ip'] == alert['attacker_ip'] for a in self.active_alerts):
                 self.active_alerts.append(alert)
@@ -155,7 +160,7 @@ class SiemCorrelationEngine:
                 'severity': 'CRITICAL',
                 'attacker_ip': event.source_ip,
                 'evidence': [asdict(event)],
-                'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                'timestamp': _iso_ms()
             }
             if not any(a['name'] == alert['name'] and a['attacker_ip'] == alert['attacker_ip'] for a in self.active_alerts):
                 self.active_alerts.append(alert)
@@ -171,7 +176,7 @@ class SiemCorrelationEngine:
                     'severity': event.severity,
                     'attacker_ip': event.source_ip,
                     'evidence': [asdict(event)],
-                    'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                    'timestamp': _iso_ms()
                 }
                 if not any(a['name'] == alert['name'] and a['attacker_ip'] == alert['attacker_ip'] for a in self.active_alerts):
                     self.active_alerts.append(alert)

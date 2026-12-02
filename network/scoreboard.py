@@ -38,7 +38,7 @@ def parse_iso_or_epoch(val: Any) -> Optional[float]:
         except ValueError:
             pass
         # Try ISO 8601
-        for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
             try:
                 dt = datetime.datetime.strptime(val, fmt)
                 return dt.replace(tzinfo=datetime.timezone.utc).timestamp()
@@ -73,20 +73,49 @@ class ScoreboardEngine:
         try:
             req = urllib.request.Request(url, headers={'Accept': 'application/json'})
             with urllib.request.urlopen(req, timeout=2.0) as resp:
-                return json.loads(resp.read().decode('utf-8'))
+                data = json.loads(resp.read().decode('utf-8'))
+            return data.get('events', []) if isinstance(data, dict) else data
         except Exception as exc:
             LOGGER.debug("No se pudieron recuperar eventos SIEM desde %s: %s", url, exc)
             return []
 
-    def compute_soc_metrics(self, events: List[Dict[str, Any]]) -> SocMetrics:
+    def fetch_siem_alerts(self) -> List[Dict[str, Any]]:
+        """Recupera las alertas correlacionadas activas del SIEM central."""
+        url = f"{self.siem_url}/api/siem/alerts"
+        try:
+            req = urllib.request.Request(url, headers={'Accept': 'application/json'})
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            return data.get('active_alerts', []) if isinstance(data, dict) else data
+        except Exception as exc:
+            LOGGER.debug("No se pudieron recuperar alertas SIEM desde %s: %s", url, exc)
+            return []
+
+    def compute_soc_metrics(
+        self,
+        events: List[Dict[str, Any]],
+        alerts: Optional[List[Dict[str, Any]]] = None,
+    ) -> SocMetrics:
         """Calcula MTTD y MTTR analizando la secuencia temporal de eventos ECS."""
         metrics = SocMetrics(total_events=len(events))
-        if not events:
+        if not events and not alerts:
             return metrics
 
         attack_timestamps: List[float] = []
         alert_timestamps: List[float] = []
         defense_timestamps: List[float] = []
+
+        if alerts is not None:
+            for alert in alerts:
+                ts = parse_iso_or_epoch(alert.get("timestamp"))
+                if ts is not None:
+                    alert_timestamps.append(ts)
+
+        attack_categories = (
+            ("honeypot", "process_control", "attack", "exploit", "ctf")
+            if alerts is not None
+            else ("honeypot", "attack", "exploit", "ctf")
+        )
 
         for ev in events:
             raw_ts = ev.get("timestamp")
@@ -112,7 +141,7 @@ class ScoreboardEngine:
                 defense_timestamps.append(ts)
 
             # 2. Correlated Security Alert
-            elif (
+            elif alerts is None and (
                 ev_type == "alert"
                 or category == "alert"
                 or ev_type == "system_trip"
@@ -123,7 +152,7 @@ class ScoreboardEngine:
 
             # 3. Attack activity / raw honeypot hit / anomaly
             elif (
-                category in ("honeypot", "attack", "exploit", "ctf")
+                category in attack_categories
                 or ev_type in ("intrusion", "malicious_write", "denial")
                 or "ataque" in msg
                 or "attack" in msg
@@ -134,7 +163,7 @@ class ScoreboardEngine:
                 attack_timestamps.append(ts)
 
         metrics.attack_events_count = len(attack_timestamps)
-        metrics.alert_events_count = len(alert_timestamps)
+        metrics.alert_events_count = len(alerts) if alerts is not None else len(alert_timestamps)
         metrics.defense_events_count = len(defense_timestamps)
 
         if attack_timestamps:
@@ -165,12 +194,15 @@ class ScoreboardEngine:
         self,
         scenario_id: Optional[str] = None,
         events: Optional[List[Dict[str, Any]]] = None,
+        alerts: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Genera un reporte completo de Scorecard y métricas SOC."""
         if events is None:
             events = self.fetch_siem_events()
+            if alerts is None:
+                alerts = self.fetch_siem_alerts()
 
-        soc = self.compute_soc_metrics(events)
+        soc = self.compute_soc_metrics(events, alerts=alerts)
 
         card = {
             "timestamp": time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
@@ -178,9 +210,9 @@ class ScoreboardEngine:
             "total_events_analyzed": soc.total_events,
             "soc_metrics": {
                 "mttd_seconds": soc.mttd_seconds,
-                "mttd_formatted": f"{soc.mttd_seconds:.2f}s" if soc.mttd_seconds is not None else "N/A (sin alertas)",
+                "mttd_formatted": f"{soc.mttd_seconds:.3f}s" if soc.mttd_seconds is not None else "N/A (sin alertas)",
                 "mttr_seconds": soc.mttr_seconds,
-                "mttr_formatted": f"{soc.mttr_seconds:.2f}s" if soc.mttr_seconds is not None else "N/A (sin mitigación)",
+                "mttr_formatted": f"{soc.mttr_seconds:.3f}s" if soc.mttr_seconds is not None else "N/A (sin mitigación)",
                 "attacks_detected": soc.attack_events_count,
                 "alerts_generated": soc.alert_events_count,
                 "defense_actions": soc.defense_events_count,
